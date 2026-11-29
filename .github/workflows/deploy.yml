@@ -11,9 +11,6 @@ env:
 jobs:
   deploy-and-test:
     runs-on: self-hosted
-    defaults:
-      run:
-        shell: '"C:\Program Files\Git\bin\bash.exe" -e {0}'
 
     steps:
       - name: Checkout code
@@ -21,7 +18,7 @@ jobs:
 
       - name: Create .env file from secrets
         run: |
-          cat > .env << EOF
+          @"
           DB_HOST=${{ secrets.DB_HOST }}
           DB_PORT=${{ secrets.DB_PORT }}
           DB_NAME=${{ secrets.DB_NAME }}
@@ -31,59 +28,69 @@ jobs:
           APP_SECRET=${{ secrets.APP_SECRET }}
           API_KEY=${{ secrets.API_KEY }}
           COMPOSE_PROJECT_NAME=${{ env.COMPOSE_PROJECT_NAME }}
-          EOF
-          echo "Contents (masked):"
-          cat .env | sed 's/=.*/=***/'
+          "@ | Set-Content -Path .env -Encoding UTF8
+          
+          Write-Host "Contents (masked):"
+          (Get-Content .env) -replace '=.*', '=***'
 
       - name: Deploy with Docker Compose
         run: |
           docker compose up -d --build
-          sleep 15
+          Start-Sleep -Seconds 15
           docker compose ps
 
       - name: Verify containers are running
         run: |
-          if docker compose ps | grep -q "Up\|running"; then
-            echo "All containers are running"
-          else
-            echo "Some containers failed to start"
+          $psOutput = docker compose ps | Out-String
+          if ($psOutput -match "Up|running") {
+            Write-Host "All containers are running"
+          } else {
+           Write-Host "Some containers failed to start"
             docker compose logs
             exit 1
-          fi
+          }
 
       - name: Run application tests
         run: |
+          $port = "${{ secrets.APP_PORT }}"
           # Тест 1: Проверка работы приложения и БД
-          curl -f http://localhost:${{ secrets.APP_PORT }}/health || exit 1
-          curl -f http://localhost:${{ secrets.APP_PORT }}/api/data || exit 1
+          $health = Invoke-RestMethod -Uri "http://localhost:$port/health"
+          $data = Invoke-RestMethod -Uri "http://localhost:$port/api/data"
 
           # Тест 2: Сравнение данных БД и веб-интерфейса
-          DB_COUNT=$(docker compose exec -T db psql -U ${{ secrets.DB_USER }} -d ${{ secrets.DB_NAME }} -t -c "SELECT COUNT(*) FROM items;" | tr -d ' \n\r')
-          WEB_COUNT=$(curl -s http://localhost:${{ secrets.APP_PORT }}/api/items/count)
+          $dbCount = (docker compose exec -T db psql -U ${{ secrets.DB_USER }} -d ${{ secrets.DB_NAME }} -t -c "SELECT COUNT(*) FROM items;").Trim()
+          $webCount = (Invoke-WebRequest -Uri "http://localhost:$port/api/items/count" -UseBasicParsing).Content.Trim()
 
-          echo "Database count: $DB_COUNT"
-          echo "Web API count: $WEB_COUNT"
+          Write-Host "Database count: $dbCount"
+          Write-Host "Web API count: $webCount"
 
-          if [ "$DB_COUNT" = "$WEB_COUNT" ]; then
-            echo "Data consistency test passed"
-          else
-            echo "Data consistency test failed"
+          # Сохраняем значения в переменные среды для отчёта
+          "DB_COUNT=$dbCount" | Add-Content -Path $env:GITHUB_ENV
+          "WEB_COUNT=$webCount" | Add-Content -Path $env:GITHUB_ENV
+
+          if ($dbCount -eq $webCount) {
+            Write-Host "Data consistency test passed"
+          } else {
+            Write-Host "Data consistency test failed"
             exit 1
-          fi
+          }
 
       - name: Create test report and logs
         if: always()
         run: |
-          cat > test-report.md << EOF
+          @"
           # Deployment Test Report
-          - Date: $(date)
+          - Date: $(Get-Date)
           - Application: Healthy
           - Database: Connected
           - Data Consistency: Passed
-          - Database records: $DB_COUNT
-          - Web API records: $WEB_COUNT
-          EOF
-          cat .env | sed 's/=.*/=***/' > .env.masked
+          - Database records: $env:DB_COUNT
+          - Web API records: $env:WEB_COUNT
+          "@ | Set-Content -Path test-report.md -Encoding UTF8
+
+          if (Test-Path .env) {
+            (Get-Content .env) -replace '=.*', '=***' | Set-Content -Path .env.masked -Encoding UTF8
+          }
           docker compose logs > deployment-logs.txt
           docker ps -a > docker-ps.txt
 
