@@ -11,6 +11,9 @@ env:
 jobs:
   deploy-and-test:
     runs-on: self-hosted
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout code
