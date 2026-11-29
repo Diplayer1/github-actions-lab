@@ -15,7 +15,7 @@ def get_db_connection():
     )
 
 def init_db():
-    for _ in range(10):
+    for _ in range(15):
         try:
             conn = get_db_connection()
             cur = conn.cursor()
@@ -26,6 +26,7 @@ def init_db():
             conn.commit()
             cur.close()
             conn.close()
+            print("Database initialized successfully!")
             break
         except Exception as e:
             print("Waiting for DB...", e)
